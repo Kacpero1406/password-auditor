@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import getpass
 import hashlib
 import math
@@ -9,7 +10,9 @@ import string
 import sys
 import urllib.error
 import urllib.request
+from collections import defaultdict
 from dataclasses import dataclass, field
+from pathlib import Path
 
 API = "https://api.pwnedpasswords.com/range/"
 COMMON = {
@@ -47,6 +50,16 @@ COMMON = {
 SEQUENCES = ("abcdefghijklmnopqrstuvwxyz", "0123456789", "qwertyuiop", "asdfghjkl", "zxcvbnm")
 LEET = str.maketrans("@4310$5!", "aaeiossi")
 GUESSES_PER_SECOND = 1e10
+WORDS = Path(__file__).with_name("words.txt")
+DICTIONARY = set(WORDS.read_text(encoding="utf-8").split()) | set(
+    "wiosna lato jesien zima styczen luty marzec kwiecien maj czerwiec lipiec sierpien wrzesien listopad grudzien "
+    "spring summer autumn winter".split()
+)
+COLUMNS = {
+    "name": ("name", "title", "nazwa", "url", "login_uri"),
+    "user": ("username", "login_username", "user", "login", "email"),
+    "password": ("password", "login_password", "hasło", "haslo"),
+}
 
 
 @dataclass
@@ -56,6 +69,20 @@ class Report:
     label: str
     crack_time: str
     warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Entry:
+    label: str
+    password: str = field(repr=False)
+
+
+@dataclass
+class VaultReport:
+    total: int
+    weak: list[tuple[str, str]]
+    reused: list[list[str]]
+    breached: list[tuple[str, int]] = field(default_factory=list)
 
 
 def _pool_size(password: str) -> int:
@@ -105,8 +132,8 @@ def analyze(password: str) -> Report:
 
     plain = password.lower()
     base = plain.rstrip(string.digits + string.punctuation).translate(LEET)
-    if plain in COMMON or (base and base in COMMON):
-        warnings.append("Hasło jest popularne albo oparte na popularnym słowie")
+    if plain in COMMON or (base and base in COMMON | DICTIONARY):
+        warnings.append("Hasło jest popularne albo oparte na jednym słowie")
         bits = min(bits, 12)
     if len(password) < 12:
         warnings.append("Hasło ma mniej niż 12 znaków")
@@ -150,17 +177,89 @@ def generate(length: int = 20) -> str:
             return password
 
 
+def load_words() -> list[str]:
+    return WORDS.read_text(encoding="utf-8").split()
+
+
+def generate_passphrase(count: int, words: list[str] | None = None) -> tuple[str, float]:
+    words = words or load_words()
+    bits = count * math.log2(len(words))
+    if bits < 60:
+        raise ValueError(f"Użyj co najmniej {math.ceil(60 / math.log2(len(words)))} słów")
+    return "-".join(secrets.choice(words) for _ in range(count)), round(bits, 1)
+
+
+def load_export(path: Path) -> list[Entry]:
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        found = {name.strip().lower(): name for name in reader.fieldnames or [] if name}
+        pick = {key: next((found[n] for n in names if n in found), None) for key, names in COLUMNS.items()}
+        if not pick["password"] or not (pick["name"] or pick["user"]):
+            raise ValueError("Plik musi mieć kolumny z nazwą i hasłem (eksport z menedżera haseł)")
+        entries = []
+        for row in reader:
+            if password := row.get(pick["password"]):
+                name = (row.get(pick["name"]) or "" if pick["name"] else "").strip() or "bez nazwy"
+                user = (row.get(pick["user"]) or "" if pick["user"] else "").strip()
+                entries.append(Entry(f"{name} ({user})" if user else name, password))
+        return entries
+
+
+def audit(entries: list[Entry], download=None) -> VaultReport:
+    groups = defaultdict(list)
+    for entry in entries:
+        groups[entry.password].append(entry.label)
+    weak = [(e.label, r.label) for e in entries if (r := analyze(e.password)).score <= 1]
+    reused = sorted((labels for labels in groups.values() if len(labels) > 1), key=len, reverse=True)
+    breached = []
+    if download:
+        for password, labels in groups.items():
+            if count := breach_count(password, download):
+                breached += [(label, count) for label in labels]
+    return VaultReport(len(entries), weak, reused, breached)
+
+
+def print_vault(report: VaultReport) -> None:
+    def clean(text: str) -> str:
+        return "".join(c if c.isprintable() else "?" for c in text)
+
+    print(f"Sprawdzone hasła: {report.total}")
+    print(f"\nSłabe hasła: {len(report.weak)}")
+    for label, rating in report.weak:
+        print(f"  - {clean(label)}: {rating}")
+    print(f"\nPowtórzone hasła: {len(report.reused)}")
+    for labels in report.reused:
+        print(f"  - {', '.join(map(clean, labels))}")
+    if report.breached:
+        print(f"\nHasła z wycieków: {len(report.breached)}")
+        for label, count in report.breached:
+            print(f"  - {clean(label)}: {count} razy")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ocena siły hasła i sprawdzenie wycieków")
+    parser = argparse.ArgumentParser(description="Ocena siły haseł i sprawdzenie wycieków")
+    parser.add_argument("--csv", type=Path, metavar="PLIK", help="sprawdź eksport z menedżera haseł")
     parser.add_argument("--generate", type=int, metavar="DŁUGOŚĆ", help="wygeneruj losowe hasło")
-    parser.add_argument("--check-breach", action="store_true", help="sprawdź hasło w bazie wycieków (internet)")
+    parser.add_argument("--passphrase", type=int, metavar="SŁOWA", help="wygeneruj hasło z losowych słów")
+    parser.add_argument("--check-breach", action="store_true", help="sprawdź w bazie wycieków (internet)")
     args = parser.parse_args(argv)
-    if args.generate is not None:
-        try:
+    try:
+        if args.generate is not None:
             print(generate(args.generate))
-        except ValueError as error:
-            parser.error(str(error))
-        return 0
+            return 0
+        if args.passphrase is not None:
+            phrase, bits = generate_passphrase(args.passphrase)
+            print(f"{phrase}\n{bits} bitów entropii")
+            return 0
+        if args.csv:
+            report = audit(load_export(args.csv), _download if args.check_breach else None)
+            print_vault(report)
+            return 1 if report.weak or report.reused or report.breached else 0
+    except (urllib.error.URLError, TimeoutError) as error:
+        print(f"Nie udało się sprawdzić wycieków: {error}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, csv.Error) as error:
+        parser.error(str(error))
 
     password = getpass.getpass("Hasło (nie będzie widoczne): ")
     if not password:

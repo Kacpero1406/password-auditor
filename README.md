@@ -1,30 +1,35 @@
-# Password Auditor
+# Audytor haseł
 
-Ocenia siłę hasła, sprawdza, czy wyciekło, i generuje losowe hasła. Czysty Python, bez dodatkowych bibliotek.
+Ocenia siłę haseł, sprawdza, czy wyciekły, i tworzy nowe.
+
+![Audyt eksportu z menedżera haseł](docs/screenshot.png)
+
+## Funkcje
+
+- ocena jednego hasła (wpisywane hasło nie jest widoczne)
+- audyt eksportu CSV z menedżera haseł: słabe, powtórzone i ujawnione hasła
+- losowe hasła znakowe i hasła z losowych polskich słów
+
+## Uruchomienie
 
 ```bash
-python password_auditor.py                  # ocena (hasło nie jest widoczne)
-python password_auditor.py --check-breach   # także baza wycieków
-python password_auditor.py --generate 20    # nowe hasło
-```
-
-Przykład dla hasła `P@ssw0rd123`:
-
-```
-Ocena:         bardzo słabe (0/4)
-Entropia:      12 bitów (szacunek)
-Czas łamania:  poniżej sekundy (atak offline, szybki hash)
-  ! Hasło jest popularne albo oparte na popularnym słowie
-  ! Hasło ma mniej niż 12 znaków
+python password_auditor.py                       # jedno hasło
+python password_auditor.py --csv eksport.csv     # cały eksport
+python password_auditor.py --csv eksport.csv --check-breach
+python password_auditor.py --generate 20
+python password_auditor.py --passphrase 8
 ```
 
 ## Jak to działa
 
-- **Ocena:** długość i rodzaje znaków, minus kary za popularne słowa (także z podmianami jak `@` zamiast `a`), sekwencje i powtórzenia. To szacunek, nie gwarancja.
-- **Wycieki:** program liczy SHA-1 hasła i wysyła do Have I Been Pwned tylko 5 pierwszych znaków skrótu. Resztę porównuje na komputerze, więc hasło nigdzie nie trafia (k-anonimowość).
-- **Generator:** używa modułu `secrets`, czyli generatora kryptograficznego, a nie `random`.
+- **Ocena:** długość i rodzaje znaków, minus kary za słowa ze słownika (także z podmianami jak `@` zamiast `a`), sekwencje i powtórzenia.
+- **Wycieki:** program wysyła do Have I Been Pwned tylko 5 pierwszych znaków skrótu SHA-1 i resztę porównuje na komputerze (k-anonimowość).
+- **Audyt:** raport pokazuje nazwy kont, a nigdy haseł. Pilnuje tego test.
+- **Generator:** używa modułu `secrets`. Hasło ze słów musi mieć co najmniej 60 bitów entropii.
 
-Hasła nie da się podać jako argumentu, bo zostałoby w historii terminala.
+## Ograniczenia
+
+Ocena to szacunek, a nie gwarancja. Plik CSV z hasłami nie jest szyfrowany, dlatego po audycie trzeba go trwale usunąć.
 
 ## Testy
 
@@ -32,3 +37,11 @@ Hasła nie da się podać jako argumentu, bo zostałoby w historii terminala.
 pip install pytest
 python -m pytest
 ```
+
+## Technologie
+
+Python 3.11+ bez dodatkowych bibliotek, pytest, Ruff, GitHub Actions.
+
+---
+
+[Więcej moich projektów](https://github.com/Kacpero1406)
